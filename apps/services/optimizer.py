@@ -1,9 +1,11 @@
-from apps.core.tariffs import tariffs
+from apps.core.tariffs import get_day_ticket_price, tariffs
 from apps.core.enums import TicketType
+from apps.core.zones import ZONES_GRAPH
 from apps.schemas.ticket import TicketResponse
 from apps.schemas.trip import TripResponse
 from datetime import date, datetime, time, timedelta
 from collections import defaultdict
+from itertools import combinations
 
 
 def optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
@@ -28,24 +30,35 @@ def optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
         trips_by_day[trip.start.date()].append(trip)
 
     while i > 0:
-        type, where_to_past = table[2][i]
+        type, where_to_past, combination = table[2][i]
         valid = (
             datetime.combine(table[0][where_to_past], time.min)
             if type in (TicketType.DAY_TICKET, TicketType.WEEKLY_TICKET)
             else None
         )
         if valid:
-            list_of_tickets.append(
-                TicketResponse(type=type, valid_from=valid, price=tariffs[type])
+            price = (
+                get_day_ticket_price(len(combination))
+                if type == TicketType.DAY_TICKET
+                else tariffs[type]
             )
-        else:
-            day = table[0][i - 1]
-            for trip in trips_by_day[day]:
+            list_of_tickets.append(
+                TicketResponse(
+                    type=type,
+                    valid_from=valid,
+                    price=price,
+                    zones=sorted(combination),
+                )
+            )
+        day = table[0][i - 1]
+        for trip in trips_by_day[day]:
+            if not set(trip.path) <= combination:
                 list_of_tickets.append(
                     TicketResponse(
                         type=TicketType.SINGLE_TICKET,
                         valid_from=trip.start,
                         price=get_price_of_single_ticket(trip=trip),
+                        zones=trip.path,
                     )
                 )
 
@@ -61,7 +74,7 @@ def min_cost(trips: list[TripResponse]) -> int:
 
 def fill_table(
     trips: list[TripResponse],
-) -> tuple[list[date], dict[int, int], dict[int, tuple[TicketType, int]]]:
+) -> tuple[list[date], dict[int, int], dict[int, tuple[TicketType, int, frozenset]]]:
     """Dynamic programming over travel days; returns (days, best, choice).
 
     days      -- sorted travel dates without repeats; days[i - 1] is "day i".
@@ -78,30 +91,40 @@ def fill_table(
     at the latest, since days[i - 1] is always inside its own window. So j moves
     at most len(days) times in total, and the table is filled in O(n).
     """
-    buffer = {}
-    best = {}
-    choice = {}
+    buffer: dict[int, tuple[TicketType, int, frozenset]] = {}
+    best: dict[int, int] = {}
+    choice: dict[int, tuple[TicketType, int, frozenset]] = {}
     best[0] = 0
     dates_of_trips = sorted([el.start.date() for el in trips])
     # Keep only unique dates while preserving order
     days = list(dict.fromkeys(dates_of_trips))
 
     singles_prices: defaultdict[date, int] = defaultdict(int)
+    all_combinations = generate_all_zone_combinations()
+
+    trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
 
     for trip in trips:
-        singles_prices[trip.start.date()] += get_price_of_single_ticket(trip=trip)
+        day = trip.start.date()
+        singles_prices[day] += get_price_of_single_ticket(trip=trip)
+        trips_by_day[day].append(trip)
 
     j = 0
     for i in range(1, len(days) + 1):
         buffer[singles_prices[days[i - 1]] + best[i - 1]] = (
             TicketType.SINGLE_TICKET,
             i - 1,
+            frozenset(),
         )
-        buffer[tariffs[TicketType.DAY_TICKET] + best[i - 1]] = (
+        min_price, min_combination = get_best_combination_with_day_ticket(
+            all_combinations=all_combinations,
+            trips=trips_by_day[days[i - 1]],
+        )
+        buffer[min_price + best[i - 1]] = (
             TicketType.DAY_TICKET,
             i - 1,
+            min_combination,
         )
-
         edge = days[i - 1] - timedelta(days=6)
         while days[j] < edge:
             j += 1
@@ -109,6 +132,7 @@ def fill_table(
         buffer[tariffs[TicketType.WEEKLY_TICKET] + best[j]] = (
             TicketType.WEEKLY_TICKET,
             j,
+            frozenset(ZONES_GRAPH.keys()),
         )
         best[i] = min(buffer.keys())
         choice[i] = buffer[best[i]]
@@ -118,6 +142,27 @@ def fill_table(
 
 def get_price_of_single_ticket(trip: TripResponse) -> int:
     return tariffs[TicketType.SINGLE_TICKET] * trip.zones
+
+
+def get_best_combination_with_day_ticket(
+    trips: list[TripResponse], all_combinations: dict[frozenset, int]
+) -> tuple[int, frozenset]:
+    sum_prices: dict[frozenset, int] = {}
+    for combination, price in all_combinations.items():
+        sum_prices[combination] = price
+        for trip in trips:
+            if not set(trip.path) <= combination:
+                sum_prices[combination] += get_price_of_single_ticket(trip=trip)
+    min_key, min_value = min(sum_prices.items(), key=lambda item: item[1])
+    return (min_value, min_key)
+
+
+def generate_all_zone_combinations() -> dict[frozenset, int]:
+    all_tickets: dict[frozenset, int] = {}
+    for r in range(1, len(ZONES_GRAPH) + 1):
+        for subset in combinations(ZONES_GRAPH, r):
+            all_tickets[frozenset(subset)] = get_day_ticket_price(len(subset))
+    return all_tickets
 
 
 def get_valid_from(ticket: TicketResponse) -> datetime:

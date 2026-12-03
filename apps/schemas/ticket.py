@@ -2,6 +2,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict
 
 from apps.core.enums import TicketType
+from apps.core.zones import Zone
 
 
 class TicketResponse(BaseModel):
@@ -9,3 +10,4 @@ class TicketResponse(BaseModel):
     type: TicketType
     valid_from: datetime
     price: int
+    zones: list[Zone]
