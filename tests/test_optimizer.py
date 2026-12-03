@@ -2,22 +2,27 @@ import calendar
 import random
 from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
+from itertools import combinations
 
 from apps.core.enums import TicketType
-from apps.core.tariffs import tariffs
+from apps.core.tariffs import DayTicketPrices, tariffs, zone_tariffs
+from apps.core.zones import ZONES_GRAPH
 from apps.schemas.ticket import TicketResponse
 from apps.schemas.trip import TripResponse
 from apps.services.optimizer import fill_table, min_cost, optimizer, total_price
+from apps.services.trips import bfs_zones
 
 
 def trip(day: int, hh: int, zones: int = 1) -> TripResponse:
     # the optimizer ignores from/to, it only looks at zones
+    path = ["A", "B", "D", "F"][:zones]
     return TripResponse(
         start=datetime(2026, 10, day, hh, 0),
         end=datetime(2026, 10, day, hh, 30),
         from_zone="A",
-        to_zone="A",
+        to_zone=path[-1],
         zones=zones,
+        path=path,
     )
 
 
@@ -36,6 +41,31 @@ def test_single_ticket_price_is_per_zone():
     tickets = optimizer([trip(13, 8, zones=2)])
 
     assert [(t.type, t.price) for t in tickets] == [(TicketType.SINGLE_TICKET, 6)]
+
+
+def test_day_ticket_keeps_single_for_uncovered_trip():
+    trips = [
+        trip(13, 8),
+        trip(13, 12),
+        trip(13, 16),
+        TripResponse(
+            start=datetime(2026, 10, 13, 18),
+            end=datetime(2026, 10, 13, 18, 30),
+            from_zone="E",
+            to_zone="F",
+            zones=2,
+            path=["E", "F"],
+        ),
+    ]
+
+    tickets = optimizer(trips)
+
+    assert min_cost(trips) == 14
+    assert sum(ticket.price for ticket in tickets) == 14
+    assert [(ticket.type, ticket.price, ticket.zones) for ticket in tickets] == [
+        (TicketType.DAY_TICKET, 8, ["A"]),
+        (TicketType.SINGLE_TICKET, 6, ["E", "F"]),
+    ]
 
 
 def test_no_trips_no_tickets():
@@ -83,15 +113,15 @@ def test_min_cost_single_price_grows_with_zones():
     assert min_cost([trip(13, 8, zones=2)]) == 6
 
 
-def test_min_cost_three_zones_cheaper_with_day_ticket():
-    assert min_cost([trip(13, 8, zones=3)]) == 8
+def test_min_cost_three_zones_uses_single_ticket():
+    assert min_cost([trip(13, 8, zones=3)]) == 9
 
 
 def test_min_cost_mixed_zones_in_one_day():
     # 3 + 3 = 6 < 8: singles, even with two trips
     assert min_cost([trip(13, 8), trip(13, 18)]) == 6
-    # 3 + 6 = 9 > 8: the second trip crosses 2 zones, so a day ticket
-    assert min_cost([trip(13, 8), trip(13, 18, zones=2)]) == 8
+    # 3 + 6 = 9 < 12: singles are cheaper than a day ticket for two zones
+    assert min_cost([trip(13, 8), trip(13, 18, zones=2)]) == 9
 
 
 # --- which tickets exactly ---
@@ -171,11 +201,24 @@ def test_tickets_are_sorted_even_if_trips_are_not():
 # --- properties on random inputs ---
 
 
+def random_trip(rng: random.Random) -> TripResponse:
+    """A trip between two random zones along the real BFS path, so paths of
+    trips on one day can be disjoint ({A} and {E, F}), not only nested."""
+    start = datetime(2026, 10, rng.randint(1, 21), rng.randint(6, 22))
+    from_zone, to_zone = rng.choice(list(ZONES_GRAPH)), rng.choice(list(ZONES_GRAPH))
+    path = bfs_zones(graph=ZONES_GRAPH, start_zone=from_zone, end_zone=to_zone)
+    return TripResponse(
+        start=start,
+        end=start + timedelta(minutes=30),
+        from_zone=from_zone,
+        to_zone=to_zone,
+        zones=len(path),
+        path=path,
+    )
+
+
 def random_trips(rng: random.Random) -> list[TripResponse]:
-    trips = [
-        trip(rng.randint(1, 21), rng.randint(6, 22), rng.randint(1, 4))
-        for _ in range(rng.randint(0, 12))
-    ]
+    trips = [random_trip(rng) for _ in range(rng.randint(0, 12))]
     rng.shuffle(trips)
     return trips
 
@@ -193,13 +236,16 @@ def random_month_trips(rng: random.Random) -> list[TripResponse]:
             rng.randrange(24),
             rng.randrange(60),
         )
+        zones = rng.randint(1, 4)
+        path = ["A", "B", "D", "F"][:zones]
         trips.append(
             TripResponse(
                 start=start,
                 end=start + timedelta(minutes=30),
                 from_zone="A",
-                to_zone="A",
-                zones=rng.randint(1, 4),
+                to_zone=path[-1],
+                zones=zones,
+                path=path,
             )
         )
     rng.shuffle(trips)
@@ -227,7 +273,7 @@ def reference_fill_table(
             TicketType.SINGLE_TICKET,
             i - 1,
         )
-        buffer[tariffs[TicketType.DAY_TICKET] + best[i - 1]] = (
+        buffer[zone_tariffs[TicketType.DAY_TICKET].all_zones + best[i - 1]] = (
             TicketType.DAY_TICKET,
             i - 1,
         )
@@ -256,11 +302,17 @@ def reference_optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
             else None
         )
         if valid:
+            price = (
+                zone_tariffs[TicketType.DAY_TICKET].all_zones
+                if ticket_type == TicketType.DAY_TICKET
+                else tariffs[ticket_type]
+            )
             list_of_tickets.append(
                 TicketResponse(
                     type=ticket_type,
                     valid_from=valid,
-                    price=tariffs[ticket_type],
+                    price=price,
+                    zones=list(ZONES_GRAPH),
                 )
             )
         else:
@@ -271,6 +323,7 @@ def reference_optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
                             type=TicketType.SINGLE_TICKET,
                             valid_from=trip.start,
                             price=tariffs[TicketType.SINGLE_TICKET] * trip.zones,
+                            zones=trip.path,
                         )
                     )
 
@@ -287,9 +340,32 @@ def brute_force_cost(trips: list[TripResponse]) -> int:
     ticket that STARTS on that day.
     """
     per_day: Counter[date] = Counter()
+    trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
     for t in trips:
         per_day[t.start.date()] += tariffs[TicketType.SINGLE_TICKET] * t.zones
+        trips_by_day[t.start.date()].append(t)
     days = sorted(per_day)
+
+    def day_ticket_cost(day_trips: list[TripResponse]) -> int:
+        prices = zone_tariffs[TicketType.DAY_TICKET]
+        costs = []
+        for size in range(1, len(ZONES_GRAPH) + 1):
+            for combination in combinations(ZONES_GRAPH, size):
+                zones = set(combination)
+                ticket_price = min(
+                    prices.one_zone + prices.extra_zone_fee * (size - 1),
+                    prices.all_zones,
+                )
+                uncovered_trips_price = sum(
+                    tariffs[TicketType.SINGLE_TICKET] * t.zones
+                    for t in day_trips
+                    if not set(t.path) <= zones
+                )
+                costs.append(ticket_price + uncovered_trips_price)
+        return min(costs)
+
+    # computed once per day: the recursion below visits a day many times
+    best_day_cost = {day: day_ticket_cost(trips_by_day[day]) for day in days}
 
     def cost_from(k: int) -> int:
         if k == len(days):
@@ -300,7 +376,7 @@ def brute_force_cost(trips: list[TripResponse]) -> int:
             after_week += 1
         return min(
             per_day[day] + cost_from(k + 1),
-            tariffs[TicketType.DAY_TICKET] + cost_from(k + 1),
+            best_day_cost[day] + cost_from(k + 1),
             tariffs[TicketType.WEEKLY_TICKET] + cost_from(after_week),
         )
 
@@ -313,6 +389,8 @@ def is_covered(one_trip: TripResponse, tickets: list[TicketResponse]) -> bool:
         start = t.valid_from.date()
         if t.type == TicketType.SINGLE_TICKET and t.valid_from == one_trip.start:
             return True
+        if not set(one_trip.path) <= set(t.zones):
+            continue
         if t.type == TicketType.DAY_TICKET and start == day:
             return True
         if t.type == TicketType.WEEKLY_TICKET and start <= day <= start + timedelta(
@@ -344,7 +422,11 @@ def test_every_trip_is_covered():
         assert all(is_covered(t, tickets) for t in trips)
 
 
-def test_fill_table_matches_reference_for_empty_and_single_day_inputs():
+def test_fill_table_matches_reference_for_empty_and_single_day_inputs(monkeypatch):
+    day_price = zone_tariffs[TicketType.DAY_TICKET].all_zones
+    monkeypatch.setitem(
+        zone_tariffs, TicketType.DAY_TICKET, DayTicketPrices(day_price, 0, day_price)
+    )
     trips_by_case = [
         [],
         [trip(13, 8)],
@@ -352,45 +434,65 @@ def test_fill_table_matches_reference_for_empty_and_single_day_inputs():
     ]
 
     for trips in trips_by_case:
-        assert fill_table(trips) == reference_fill_table(trips)
+        assert fill_table(trips)[:2] == reference_fill_table(trips)[:2]
 
 
 def test_fill_table_matches_reference_at_six_day_weekly_boundary(monkeypatch):
     monkeypatch.setitem(tariffs, TicketType.SINGLE_TICKET, 3)
-    monkeypatch.setitem(tariffs, TicketType.DAY_TICKET, 8)
+    monkeypatch.setitem(zone_tariffs, TicketType.DAY_TICKET, DayTicketPrices(8, 0, 8))
     monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, 4)
     trips = [trip(1, 8), trip(7, 8)]
 
-    assert fill_table(trips) == reference_fill_table(trips), trips
+    assert fill_table(trips)[:2] == reference_fill_table(trips)[:2], trips
 
 
 def test_fill_table_matches_reference_for_thousands_of_random_months(monkeypatch):
     rng = random.Random(3)
     for _ in range(3000):
         monkeypatch.setitem(tariffs, TicketType.SINGLE_TICKET, rng.randint(1, 10))
-        monkeypatch.setitem(tariffs, TicketType.DAY_TICKET, rng.randint(1, 40))
+        day_price = rng.randint(1, 40)
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.DAY_TICKET,
+            DayTicketPrices(day_price, 0, day_price),
+        )
         monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
         trips = random_month_trips(rng)
 
-        assert fill_table(trips) == reference_fill_table(trips)
+        assert fill_table(trips)[:2] == reference_fill_table(trips)[:2]
 
 
 def test_optimizer_matches_reference_for_thousands_of_random_months(monkeypatch):
     rng = random.Random(4)
     for _ in range(3000):
         monkeypatch.setitem(tariffs, TicketType.SINGLE_TICKET, rng.randint(1, 10))
-        monkeypatch.setitem(tariffs, TicketType.DAY_TICKET, rng.randint(1, 40))
+        day_price = rng.randint(1, 40)
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.DAY_TICKET,
+            DayTicketPrices(day_price, 0, day_price),
+        )
         monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
         trips = random_month_trips(rng)
 
-        assert optimizer(trips) == reference_optimizer(trips), trips
+        actual = optimizer(trips)
+        expected = reference_optimizer(trips)
+        assert [
+            (ticket.type, ticket.valid_from, ticket.price) for ticket in actual
+        ] == [(ticket.type, ticket.valid_from, ticket.price) for ticket in expected], (
+            trips
+        )
 
 
 def test_optimizer_matches_brute_force_with_random_tariffs(monkeypatch):
     rng = random.Random(42)
     for _ in range(5000):
         monkeypatch.setitem(tariffs, TicketType.SINGLE_TICKET, rng.randint(1, 10))
-        monkeypatch.setitem(tariffs, TicketType.DAY_TICKET, rng.randint(1, 40))
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.DAY_TICKET,
+            DayTicketPrices(rng.randint(1, 20), rng.randint(0, 10), rng.randint(1, 60)),
+        )
         monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
         trips = random_trips(rng)
 

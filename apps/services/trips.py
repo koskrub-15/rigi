@@ -22,6 +22,11 @@ def build_trips(scans: Sequence[ScanModel], now: datetime) -> list[TripResponse]
         if opened is not None:
             difference = el.timestamp - opened.timestamp
             if difference < MAX_TRIP_DURATION and el.scan_type == ScanType.CHECK_OUT:
+                bfs = bfs_zones(
+                    graph=ZONES_GRAPH,
+                    start_zone=opened.zone,
+                    end_zone=el.zone,
+                )
                 trips.append(
                     TripResponse(
                         start=opened.timestamp,
@@ -29,13 +34,8 @@ def build_trips(scans: Sequence[ScanModel], now: datetime) -> list[TripResponse]
                         from_zone=opened.zone,
                         to_zone=el.zone,
                         forgotten=False,
-                        zones=len(
-                            bfs_zones(
-                                graph=ZONES_GRAPH,
-                                start_zone=opened.zone,
-                                end_zone=el.zone,
-                            )
-                        ),
+                        zones=len(bfs),
+                        path=bfs,
                     )
                 )
             else:
@@ -139,6 +139,7 @@ def make_farthest_trip(
         forgotten=True,
         to_zone=longest_trip[-1],
         zones=len(longest_trip),
+        path=longest_trip,
     )
 
 

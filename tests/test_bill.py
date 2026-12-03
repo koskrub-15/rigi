@@ -115,18 +115,25 @@ async def test_single_price_depends_on_zones(auth_client: AsyncClient):
     bill = await get_bill(auth_client, "2026-10-01T00:00", "2026-11-01T00:00")
 
     assert bill["tickets"] == [
-        {"type": "single_ticket", "valid_from": "2026-10-14T08:00:00", "price": 6}
+        {
+            "type": "single_ticket",
+            "valid_from": "2026-10-14T08:00:00",
+            "price": 6,
+            "zones": ["A", "B"],
+        }
     ]
 
 
-async def test_long_trip_gets_day_ticket(auth_client: AsyncClient):
-    """A -> E: 3 zones, a single costs 9 > day ticket 8, so the day ticket wins."""
+async def test_long_trip_uses_single_when_day_ticket_costs_more(
+    auth_client: AsyncClient,
+):
+    """A -> E: a single costs 9, less than a day ticket for three zones."""
     await ride(auth_client, "2026-10-14T08:00", "2026-10-14T08:30", "A", "E")
 
     bill = await get_bill(auth_client, "2026-10-01T00:00", "2026-11-01T00:00")
 
-    assert [t["type"] for t in bill["tickets"]] == ["day_ticket"]
-    assert bill["total"] == 8
+    assert [t["type"] for t in bill["tickets"]] == ["single_ticket"]
+    assert bill["total"] == 9
 
 
 async def test_preview_does_not_create_a_closed_bill(auth_client: AsyncClient):
@@ -191,6 +198,7 @@ async def test_close_month_at_grace_period_boundary_persists_bill(
             "type": "single_ticket",
             "valid_from": "2026-09-30T23:00:00",
             "price": 3,
+            "zones": ["A"],
         }
     ]
     assert closed["closed_at"].startswith("2026-10-01T03:00:00")

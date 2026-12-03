@@ -61,7 +61,7 @@ async def test_paid_equals_bill_total(auth_client: AsyncClient):
 async def test_singles_price_counts_zones(auth_client: AsyncClient):
     """A -> B (2 zones) and B -> F (3 zones) on different days.
 
-    Singles cost 6 + 9 = 15, the optimum is 6 + 8 (a day ticket for the long trip).
+    Singles cost 6 + 9 = 15, which is cheaper than a day ticket for the long trip.
     """
     await ride(auth_client, "2026-10-13T08:00", "2026-10-13T08:30", "A", "B")
     await ride(auth_client, "2026-10-14T08:00", "2026-10-14T08:30", "B", "F")
@@ -69,7 +69,7 @@ async def test_singles_price_counts_zones(auth_client: AsyncClient):
     stats = await get_stats(auth_client, *OCTOBER)
 
     assert stats["singles_price"] == 15
-    assert stats["paid"] == 14
+    assert stats["paid"] == 15
 
 
 async def test_paid_across_september_and_october(auth_client: AsyncClient):

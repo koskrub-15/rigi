@@ -26,6 +26,7 @@ def trip(
     from_zone: str = "A",
     to_zone: str = "A",
     zones: int = 1,
+    path: list[str] | None = None,
     forgotten: bool = False,
 ) -> TripResponse:
     return TripResponse(
@@ -34,6 +35,7 @@ def trip(
         from_zone=from_zone,
         to_zone=to_zone,
         zones=zones,
+        path=path if path is not None else [from_zone],
         forgotten=forgotten,
     )
 
@@ -70,7 +72,16 @@ def test_full_day():
     ]
     assert build(scans) == [
         trip(8, 0, 8, 30),
-        trip(12, 0, 15, 0, to_zone="F", zones=4, forgotten=True),
+        trip(
+            12,
+            0,
+            15,
+            0,
+            to_zone="F",
+            zones=4,
+            path=["A", "B", "D", "F"],
+            forgotten=True,
+        ),
         trip(18, 0, 18, 40),
     ]
 
@@ -85,7 +96,16 @@ def test_in_then_out():
 def test_in_then_in_closes_first():
     """The first check_in closes as a forgotten trip, the second stays open."""
     assert build([scan(IN, 8), scan(IN, 9)], now=at(11, 59)) == [
-        trip(8, 0, 11, 0, to_zone="F", zones=4, forgotten=True)
+        trip(
+            8,
+            0,
+            11,
+            0,
+            to_zone="F",
+            zones=4,
+            path=["A", "B", "D", "F"],
+            forgotten=True,
+        )
     ]
 
 
@@ -107,24 +127,61 @@ def test_empty():
 def test_trip_takes_zones_from_both_scans():
     trips = build([scan(IN, 8, zone="A"), scan(OUT, 9, zone="F")])
 
-    assert (trips[0].from_zone, trips[0].to_zone, trips[0].zones) == ("A", "F", 4)
+    assert (trips[0].from_zone, trips[0].to_zone, trips[0].zones, trips[0].path) == (
+        "A",
+        "F",
+        4,
+        ["A", "B", "D", "F"],
+    )
 
 
 def test_checkout_at_max_duration_is_forgotten():
     trips = build([scan(IN, 8, zone="A"), scan(OUT, 11, zone="B")])
 
-    assert trips == [trip(8, 0, 11, 0, to_zone="F", zones=4, forgotten=True)]
+    assert trips == [
+        trip(
+            8,
+            0,
+            11,
+            0,
+            to_zone="F",
+            zones=4,
+            path=["A", "B", "D", "F"],
+            forgotten=True,
+        )
+    ]
 
 
 def test_open_trip_becomes_forgotten_at_max_duration():
     trips = build([scan(IN, 8)], now=at(11).replace(tzinfo=timezone.utc))
 
-    assert trips == [trip(8, 0, 11, 0, to_zone="F", zones=4, forgotten=True)]
+    assert trips == [
+        trip(
+            8,
+            0,
+            11,
+            0,
+            to_zone="F",
+            zones=4,
+            path=["A", "B", "D", "F"],
+            forgotten=True,
+        )
+    ]
 
 
 def test_checkin_before_checkout_closes_first_trip_as_forgotten():
     trips = build([scan(IN, 8, zone="B"), scan(IN, 9, zone="F")], now=at(11, 59))
 
     assert trips == [
-        trip(8, 0, 11, 0, from_zone="B", to_zone="E", zones=4, forgotten=True)
+        trip(
+            8,
+            0,
+            11,
+            0,
+            from_zone="B",
+            to_zone="E",
+            zones=4,
+            path=["B", "D", "F", "E"],
+            forgotten=True,
+        )
     ]
