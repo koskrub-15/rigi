@@ -12,11 +12,12 @@ def optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
     """Return the cheapest set of tickets covering the trips, sorted by valid_from.
 
     Walks the table from fill_table backwards: start at i = len(days), read
-    choice[i] = (type, k), buy that ticket and jump to i = k, until i == 0.
+    choice[i] = (type, k, zones), buy that ticket and jump to i = k, until i == 0.
 
     A day or weekly ticket is one ticket that starts at midnight of days[k]:
-    for a weekly ticket that is the first day it covers. A single ticket means
-    one ticket per trip of days[i - 1], priced by its zones.
+    for a weekly ticket that is the first day it covers. Every trip of
+    days[i - 1] whose path leaves the ticket's zones gets a single, priced by
+    its zones. A "single" choice carries no zones, so all its trips get one.
 
     O(n log n) in trips: grouping trips by day is linear, the final sort is not.
     """
@@ -79,9 +80,14 @@ def fill_table(
 
     days      -- sorted travel dates without repeats; days[i - 1] is "day i".
     best[i]   -- cheapest cost of covering days 1..i; best[0] = 0.
-    choice[i] -- (ticket type, k): the last ticket covers days k+1..i, the rest
-                 costs best[k]. Single and day tickets give k = i - 1; a weekly
-                 ticket gives k = j, the number of days before its 7-day window.
+    choice[i] -- (ticket type, k, zones): the last ticket covers days k+1..i,
+                 the rest costs best[k]. Single and day tickets give k = i - 1;
+                 a weekly ticket gives k = j, the number of days before its
+                 7-day window. zones is the set the ticket covers: empty for
+                 singles, the cheapest set for a day ticket, all for a weekly.
+
+    A day ticket's cost includes the singles for trips its zones miss, so on
+    a day it is the cheapest of 63 non-empty zone sets.
 
     On equal cost the later candidate wins, as it overwrites the same buffer key:
     weekly beats day, day beats single.
@@ -89,7 +95,8 @@ def fill_table(
     j only grows: days increase, so the window edge increases too, and a day
     that fell out of one window stays out of every later one. It stops at i - 1
     at the latest, since days[i - 1] is always inside its own window. So j moves
-    at most len(days) times in total, and the table is filled in O(n).
+    at most len(days) times in total. Each day also tries 63 zone sets against
+    its trips, so the table is filled in O(63 * n).
     """
     buffer: dict[int, tuple[TicketType, int, frozenset]] = {}
     best: dict[int, int] = {}
@@ -147,6 +154,11 @@ def get_price_of_single_ticket(trip: TripResponse) -> int:
 def get_best_combination_with_day_ticket(
     trips: list[TripResponse], all_combinations: dict[frozenset, int]
 ) -> tuple[int, frozenset]:
+    """Return (cost, zones) of the cheapest day ticket for one day's trips.
+
+    cost is the ticket's price plus a single for every trip whose path is not
+    inside zones: a trip is covered only by a ticket holding its whole path.
+    """
     sum_prices: dict[frozenset, int] = {}
     for combination, price in all_combinations.items():
         sum_prices[combination] = price
@@ -158,6 +170,7 @@ def get_best_combination_with_day_ticket(
 
 
 def generate_all_zone_combinations() -> dict[frozenset, int]:
+    """Map every non-empty set of zones (63 for six zones) to its day price."""
     all_tickets: dict[frozenset, int] = {}
     for r in range(1, len(ZONES_GRAPH) + 1):
         for subset in combinations(ZONES_GRAPH, r):
