@@ -12,12 +12,14 @@ from apps.services.optimizer import fill_table, min_cost, optimizer, total_price
 
 def trip(day: int, hh: int, zones: int = 1) -> TripResponse:
     # the optimizer ignores from/to, it only looks at zones
+    path = ["A", "B", "D", "F"][:zones]
     return TripResponse(
         start=datetime(2026, 10, day, hh, 0),
         end=datetime(2026, 10, day, hh, 30),
         from_zone="A",
-        to_zone="A",
+        to_zone=path[-1],
         zones=zones,
+        path=path,
     )
 
 
@@ -193,13 +195,16 @@ def random_month_trips(rng: random.Random) -> list[TripResponse]:
             rng.randrange(24),
             rng.randrange(60),
         )
+        zones = rng.randint(1, 4)
+        path = ["A", "B", "D", "F"][:zones]
         trips.append(
             TripResponse(
                 start=start,
                 end=start + timedelta(minutes=30),
                 from_zone="A",
-                to_zone="A",
-                zones=rng.randint(1, 4),
+                to_zone=path[-1],
+                zones=zones,
+                path=path,
             )
         )
     rng.shuffle(trips)
