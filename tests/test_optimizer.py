@@ -10,6 +10,7 @@ from apps.core.zones import ZONES_GRAPH
 from apps.schemas.ticket import TicketResponse
 from apps.schemas.trip import TripResponse
 from apps.services.optimizer import fill_table, min_cost, optimizer, total_price
+from apps.services.trips import bfs_zones
 
 
 def trip(day: int, hh: int, zones: int = 1) -> TripResponse:
@@ -200,11 +201,24 @@ def test_tickets_are_sorted_even_if_trips_are_not():
 # --- properties on random inputs ---
 
 
+def random_trip(rng: random.Random) -> TripResponse:
+    """A trip between two random zones along the real BFS path, so paths of
+    trips on one day can be disjoint ({A} and {E, F}), not only nested."""
+    start = datetime(2026, 10, rng.randint(1, 21), rng.randint(6, 22))
+    from_zone, to_zone = rng.choice(list(ZONES_GRAPH)), rng.choice(list(ZONES_GRAPH))
+    path = bfs_zones(graph=ZONES_GRAPH, start_zone=from_zone, end_zone=to_zone)
+    return TripResponse(
+        start=start,
+        end=start + timedelta(minutes=30),
+        from_zone=from_zone,
+        to_zone=to_zone,
+        zones=len(path),
+        path=path,
+    )
+
+
 def random_trips(rng: random.Random) -> list[TripResponse]:
-    trips = [
-        trip(rng.randint(1, 21), rng.randint(6, 22), rng.randint(1, 4))
-        for _ in range(rng.randint(0, 12))
-    ]
+    trips = [random_trip(rng) for _ in range(rng.randint(0, 12))]
     rng.shuffle(trips)
     return trips
 
@@ -332,7 +346,7 @@ def brute_force_cost(trips: list[TripResponse]) -> int:
         trips_by_day[t.start.date()].append(t)
     days = sorted(per_day)
 
-    def best_day_cost(day_trips: list[TripResponse]) -> int:
+    def day_ticket_cost(day_trips: list[TripResponse]) -> int:
         prices = zone_tariffs[TicketType.DAY_TICKET]
         costs = []
         for size in range(1, len(ZONES_GRAPH) + 1):
@@ -350,6 +364,9 @@ def brute_force_cost(trips: list[TripResponse]) -> int:
                 costs.append(ticket_price + uncovered_trips_price)
         return min(costs)
 
+    # computed once per day: the recursion below visits a day many times
+    best_day_cost = {day: day_ticket_cost(trips_by_day[day]) for day in days}
+
     def cost_from(k: int) -> int:
         if k == len(days):
             return 0
@@ -359,7 +376,7 @@ def brute_force_cost(trips: list[TripResponse]) -> int:
             after_week += 1
         return min(
             per_day[day] + cost_from(k + 1),
-            best_day_cost(trips_by_day[day]) + cost_from(k + 1),
+            best_day_cost[day] + cost_from(k + 1),
             tariffs[TicketType.WEEKLY_TICKET] + cost_from(after_week),
         )
 
@@ -372,6 +389,8 @@ def is_covered(one_trip: TripResponse, tickets: list[TicketResponse]) -> bool:
         start = t.valid_from.date()
         if t.type == TicketType.SINGLE_TICKET and t.valid_from == one_trip.start:
             return True
+        if not set(one_trip.path) <= set(t.zones):
+            continue
         if t.type == TicketType.DAY_TICKET and start == day:
             return True
         if t.type == TicketType.WEEKLY_TICKET and start <= day <= start + timedelta(
@@ -469,11 +488,10 @@ def test_optimizer_matches_brute_force_with_random_tariffs(monkeypatch):
     rng = random.Random(42)
     for _ in range(5000):
         monkeypatch.setitem(tariffs, TicketType.SINGLE_TICKET, rng.randint(1, 10))
-        day_price = rng.randint(1, 40)
         monkeypatch.setitem(
             zone_tariffs,
             TicketType.DAY_TICKET,
-            DayTicketPrices(day_price, 0, day_price),
+            DayTicketPrices(rng.randint(1, 20), rng.randint(0, 10), rng.randint(1, 60)),
         )
         monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
         trips = random_trips(rng)
