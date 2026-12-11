@@ -169,6 +169,25 @@ def get_best_combination_with_day_ticket(
     return (min_value, min_key)
 
 
+def get_best_combination_with_day_ticket_helper(
+    trips: list[TripResponse],
+    covered: frozenset,
+    all_combinations: dict[frozenset, int],
+) -> tuple[int, frozenset | None]:
+    trips = [trip for trip in trips if not set(trip.path) <= covered]
+    if len(trips) == 0:
+        return (0, None)
+    else:
+        singles_prices = sum([get_price_of_single_ticket(trip=trip) for trip in trips])
+        day_ticket_price, day_ticket_combination = get_best_combination_with_day_ticket(
+            all_combinations=all_combinations, trips=trips
+        )
+        if day_ticket_price < singles_prices:
+            return (day_ticket_price, day_ticket_combination)
+        else:
+            return (singles_prices, None)
+
+
 def generate_all_zone_combinations(type: TicketType) -> dict[frozenset, int]:
     """Map every non-empty set of zones to its price for the selected ticket type."""
     all_tickets: dict[frozenset, int] = {}

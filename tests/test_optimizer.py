@@ -9,7 +9,14 @@ from apps.core.tariffs import TicketPricesType, tariffs, zone_tariffs
 from apps.core.zones import ZONES_GRAPH
 from apps.schemas.ticket import TicketResponse
 from apps.schemas.trip import TripResponse
-from apps.services.optimizer import fill_table, min_cost, optimizer, total_price
+from apps.services.optimizer import (
+    fill_table,
+    generate_all_zone_combinations,
+    get_best_combination_with_day_ticket_helper,
+    min_cost,
+    optimizer,
+    total_price,
+)
 from apps.services.trips import bfs_zones
 
 
@@ -66,6 +73,56 @@ def test_day_ticket_keeps_single_for_uncovered_trip():
         (TicketType.DAY_TICKET, 8, ["A"]),
         (TicketType.SINGLE_TICKET, 6, ["E", "F"]),
     ]
+
+
+def test_day_ticket_helper_returns_zero_when_no_trips_remain():
+    assert get_best_combination_with_day_ticket_helper(
+        [], frozenset(), generate_all_zone_combinations(TicketType.DAY_TICKET)
+    ) == (0, None)
+
+
+def test_day_ticket_helper_returns_zero_when_weekly_zones_cover_the_day():
+    assert get_best_combination_with_day_ticket_helper(
+        [trip(13, 8)],
+        frozenset({"A"}),
+        generate_all_zone_combinations(TicketType.DAY_TICKET),
+    ) == (0, None)
+
+
+def test_day_ticket_helper_uses_singles_when_they_are_cheaper():
+    assert get_best_combination_with_day_ticket_helper(
+        [trip(13, 8), trip(13, 12)],
+        frozenset({"B"}),
+        generate_all_zone_combinations(TicketType.DAY_TICKET),
+    ) == (6, None)
+
+
+def test_day_ticket_helper_uses_singles_for_uncovered_ef_trip():
+    ef_trip = TripResponse(
+        start=datetime(2026, 10, 13, 8),
+        end=datetime(2026, 10, 13, 8, 30),
+        from_zone="E",
+        to_zone="F",
+        zones=2,
+        path=["E", "F"],
+    )
+
+    assert get_best_combination_with_day_ticket_helper(
+        [ef_trip],
+        frozenset({"A"}),
+        generate_all_zone_combinations(TicketType.DAY_TICKET),
+    ) == (6, None)
+
+
+def test_day_ticket_helper_combines_trips_on_the_same_day():
+    price, day_zones = get_best_combination_with_day_ticket_helper(
+        [trip(13, 8), trip(13, 12), trip(13, 18)],
+        frozenset(),
+        generate_all_zone_combinations(TicketType.DAY_TICKET),
+    )
+
+    assert price == 8
+    assert day_zones == frozenset({"A"})
 
 
 def test_no_trips_no_tickets():
