@@ -1,4 +1,4 @@
-from apps.core.tariffs import get_day_ticket_price, tariffs
+from apps.core.tariffs import get_ticket_price, tariffs
 from apps.core.enums import TicketType
 from apps.core.zones import ZONES_GRAPH
 from apps.schemas.ticket import TicketResponse
@@ -39,7 +39,7 @@ def optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
         )
         if valid:
             price = (
-                get_day_ticket_price(len(combination))
+                get_ticket_price(TicketType.DAY_TICKET, len(combination))
                 if type == TicketType.DAY_TICKET
                 else tariffs[type]
             )
@@ -107,7 +107,7 @@ def fill_table(
     days = list(dict.fromkeys(dates_of_trips))
 
     singles_prices: defaultdict[date, int] = defaultdict(int)
-    all_combinations = generate_all_zone_combinations()
+    all_combinations = generate_all_zone_combinations(TicketType.DAY_TICKET)
 
     trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
 
@@ -169,12 +169,12 @@ def get_best_combination_with_day_ticket(
     return (min_value, min_key)
 
 
-def generate_all_zone_combinations() -> dict[frozenset, int]:
-    """Map every non-empty set of zones (63 for six zones) to its day price."""
+def generate_all_zone_combinations(type: TicketType) -> dict[frozenset, int]:
+    """Map every non-empty set of zones to its price for the selected ticket type."""
     all_tickets: dict[frozenset, int] = {}
     for r in range(1, len(ZONES_GRAPH) + 1):
         for subset in combinations(ZONES_GRAPH, r):
-            all_tickets[frozenset(subset)] = get_day_ticket_price(len(subset))
+            all_tickets[frozenset(subset)] = get_ticket_price(type, len(subset))
     return all_tickets
 
 

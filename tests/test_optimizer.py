@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 from itertools import combinations
 
 from apps.core.enums import TicketType
-from apps.core.tariffs import DayTicketPrices, tariffs, zone_tariffs
+from apps.core.tariffs import TicketPricesType, tariffs, zone_tariffs
 from apps.core.zones import ZONES_GRAPH
 from apps.schemas.ticket import TicketResponse
 from apps.schemas.trip import TripResponse
@@ -425,7 +425,7 @@ def test_every_trip_is_covered():
 def test_fill_table_matches_reference_for_empty_and_single_day_inputs(monkeypatch):
     day_price = zone_tariffs[TicketType.DAY_TICKET].all_zones
     monkeypatch.setitem(
-        zone_tariffs, TicketType.DAY_TICKET, DayTicketPrices(day_price, 0, day_price)
+        zone_tariffs, TicketType.DAY_TICKET, TicketPricesType(day_price, 0, day_price)
     )
     trips_by_case = [
         [],
@@ -439,7 +439,7 @@ def test_fill_table_matches_reference_for_empty_and_single_day_inputs(monkeypatc
 
 def test_fill_table_matches_reference_at_six_day_weekly_boundary(monkeypatch):
     monkeypatch.setitem(tariffs, TicketType.SINGLE_TICKET, 3)
-    monkeypatch.setitem(zone_tariffs, TicketType.DAY_TICKET, DayTicketPrices(8, 0, 8))
+    monkeypatch.setitem(zone_tariffs, TicketType.DAY_TICKET, TicketPricesType(8, 0, 8))
     monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, 4)
     trips = [trip(1, 8), trip(7, 8)]
 
@@ -454,7 +454,7 @@ def test_fill_table_matches_reference_for_thousands_of_random_months(monkeypatch
         monkeypatch.setitem(
             zone_tariffs,
             TicketType.DAY_TICKET,
-            DayTicketPrices(day_price, 0, day_price),
+            TicketPricesType(day_price, 0, day_price),
         )
         monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
         trips = random_month_trips(rng)
@@ -470,7 +470,7 @@ def test_optimizer_matches_reference_for_thousands_of_random_months(monkeypatch)
         monkeypatch.setitem(
             zone_tariffs,
             TicketType.DAY_TICKET,
-            DayTicketPrices(day_price, 0, day_price),
+            TicketPricesType(day_price, 0, day_price),
         )
         monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
         trips = random_month_trips(rng)
@@ -491,7 +491,9 @@ def test_optimizer_matches_brute_force_with_random_tariffs(monkeypatch):
         monkeypatch.setitem(
             zone_tariffs,
             TicketType.DAY_TICKET,
-            DayTicketPrices(rng.randint(1, 20), rng.randint(0, 10), rng.randint(1, 60)),
+            TicketPricesType(
+                rng.randint(1, 20), rng.randint(0, 10), rng.randint(1, 60)
+            ),
         )
         monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
         trips = random_trips(rng)
