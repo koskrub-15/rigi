@@ -11,12 +11,12 @@ MAX_TRIP_DURATION = timedelta(hours=3)
 
 tariffs: dict[TicketType, int] = {
     TicketType.SINGLE_TICKET: 3,  # price for one zone trip, for more zones, price is gradually increased
-    TicketType.WEEKLY_TICKET: 25,
 }
 
 # tickets priced by the set of zones they cover
 zone_tariffs: dict[TicketType, TicketPricesType] = {
     TicketType.DAY_TICKET: TicketPricesType(8, 4, 20),
+    TicketType.WEEKLY_TICKET: TicketPricesType(25, 12, 60),
 }
 
 

@@ -30,30 +30,52 @@ def optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
     for trip in trips:
         trips_by_day[trip.start.date()].append(trip)
 
+    day_all_combinations = generate_all_zone_combinations(TicketType.DAY_TICKET)
+
     while i > 0:
         type, where_to_past, combination = table[2][i]
-        valid = (
-            datetime.combine(table[0][where_to_past], time.min)
-            if type in (TicketType.DAY_TICKET, TicketType.WEEKLY_TICKET)
-            else None
-        )
-        if valid:
-            price = (
-                get_ticket_price(TicketType.DAY_TICKET, len(combination))
-                if type == TicketType.DAY_TICKET
-                else tariffs[type]
-            )
+        if type in (TicketType.DAY_TICKET, TicketType.WEEKLY_TICKET):
             list_of_tickets.append(
                 TicketResponse(
                     type=type,
-                    valid_from=valid,
-                    price=price,
+                    valid_from=datetime.combine(table[0][where_to_past], time.min),
+                    price=get_ticket_price(type, len(combination)),
                     zones=sorted(combination),
                 )
             )
-        day = table[0][i - 1]
-        for trip in trips_by_day[day]:
-            if not set(trip.path) <= combination:
+
+        # days this choice pays for: the whole window for a weekly, else one day
+        span = (
+            table[0][where_to_past:i]
+            if type == TicketType.WEEKLY_TICKET
+            else [table[0][i - 1]]
+        )
+        for day in span:
+            day_combination = None
+            if type == TicketType.WEEKLY_TICKET:
+                price, day_combination = get_best_combination_with_day_ticket_helper(
+                    trips=trips_by_day[day],
+                    covered=combination,
+                    all_combinations=day_all_combinations,
+                )
+                if day_combination is not None:
+                    list_of_tickets.append(
+                        TicketResponse(
+                            type=TicketType.DAY_TICKET,
+                            valid_from=datetime.combine(day, time.min),
+                            price=get_ticket_price(
+                                TicketType.DAY_TICKET, len(day_combination)
+                            ),
+                            zones=sorted(day_combination),
+                        )
+                    )
+            for trip in trips_by_day[day]:
+                # a trip needs its whole path inside ONE ticket: W or S, not W | S
+                trip_path = set(trip.path)
+                if trip_path <= combination:
+                    continue
+                if day_combination is not None and trip_path <= day_combination:
+                    continue
                 list_of_tickets.append(
                     TicketResponse(
                         type=TicketType.SINGLE_TICKET,
@@ -80,23 +102,31 @@ def fill_table(
 
     days      -- sorted travel dates without repeats; days[i - 1] is "day i".
     best[i]   -- cheapest cost of covering days 1..i; best[0] = 0.
-    choice[i] -- (ticket type, k, zones): the last ticket covers days k+1..i,
+    choice[i] -- (ticket type, k, zones): the last ticket pays for days k+1..i,
                  the rest costs best[k]. Single and day tickets give k = i - 1;
-                 a weekly ticket gives k = j, the number of days before its
-                 7-day window. zones is the set the ticket covers: empty for
-                 singles, the cheapest set for a day ticket, all for a weekly.
+                 a weekly ticket gives any k = m with j <= m < i, where j is
+                 the number of days before the 7-day window of day i. zones is
+                 the set the ticket covers: empty for singles, the cheapest set
+                 for a day or weekly ticket.
 
     A day ticket's cost includes the singles for trips its zones miss, so on
-    a day it is the cheapest of 63 non-empty zone sets.
+    a day it is the cheapest of 63 non-empty zone sets. A weekly's cost adds,
+    for every day it pays for, the singles or day ticket the trips outside its
+    zones need.
+
+    Every day is paid by exactly one choice, but two weeklies may overlap in
+    time: a weekly {C, E} for Monday and a weekly {B..F} from Tuesday can be
+    cheaper than one weekly for both. So a weekly need not take its whole
+    window, and every start m from j to i - 1 is tried.
 
     On equal cost the later candidate wins, as it overwrites the same buffer key:
     weekly beats day, day beats single.
 
     j only grows: days increase, so the window edge increases too, and a day
     that fell out of one window stays out of every later one. It stops at i - 1
-    at the latest, since days[i - 1] is always inside its own window. So j moves
-    at most len(days) times in total. Each day also tries 63 zone sets against
-    its trips, so the table is filled in O(63 * n).
+    at the latest, since days[i - 1] is always inside its own window. Up to 7
+    starts per day, each trying 63 weekly sets over up to 7 days: O(63 * 49 * n),
+    with day costs memoized by the trips a weekly set leaves out.
     """
     buffer: dict[int, tuple[TicketType, int, frozenset]] = {}
     best: dict[int, int] = {}
@@ -107,7 +137,9 @@ def fill_table(
     days = list(dict.fromkeys(dates_of_trips))
 
     singles_prices: defaultdict[date, int] = defaultdict(int)
-    all_combinations = generate_all_zone_combinations(TicketType.DAY_TICKET)
+    day_all_combinations = generate_all_zone_combinations(TicketType.DAY_TICKET)
+    weekly_all_combinations = generate_all_zone_combinations(TicketType.WEEKLY_TICKET)
+    day_costs: dict[tuple[date, tuple[int, ...]], int] = {}
 
     trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
 
@@ -124,7 +156,7 @@ def fill_table(
             frozenset(),
         )
         min_price, min_combination = get_best_combination_with_day_ticket(
-            all_combinations=all_combinations,
+            all_combinations=day_all_combinations,
             trips=trips_by_day[days[i - 1]],
         )
         buffer[min_price + best[i - 1]] = (
@@ -136,11 +168,22 @@ def fill_table(
         while days[j] < edge:
             j += 1
 
-        buffer[tariffs[TicketType.WEEKLY_TICKET] + best[j]] = (
-            TicketType.WEEKLY_TICKET,
-            j,
-            frozenset(ZONES_GRAPH.keys()),
-        )
+        # a weekly starting on days[m] pays for days m..i-1; any m from j on:
+        # shorter windows matter once weeklies differ by zones, see docstring.
+        # m goes down so that on equal cost the longest window, written last, wins
+        for m in range(i - 1, j - 1, -1):
+            window = {day: trips_by_day[day] for day in days[m:i]}
+            min_price, min_combination = get_best_combination_with_weekly_ticket(
+                trips=window,
+                all_combinations=weekly_all_combinations,
+                day_all_combinations=day_all_combinations,
+                day_costs=day_costs,
+            )
+            buffer[min_price + best[m]] = (
+                TicketType.WEEKLY_TICKET,
+                m,
+                min_combination,
+            )
         best[i] = min(buffer.keys())
         choice[i] = buffer[best[i]]
         buffer.clear()
@@ -186,6 +229,45 @@ def get_best_combination_with_day_ticket_helper(
             return (day_ticket_price, day_ticket_combination)
         else:
             return (singles_prices, None)
+
+
+def get_best_combination_with_weekly_ticket(
+    trips: dict[date, list[TripResponse]],
+    all_combinations: dict[frozenset, int],
+    day_all_combinations: dict[frozenset, int],
+    day_costs: dict[tuple[date, tuple[int, ...]], int] | None = None,
+) -> tuple[int, frozenset]:
+    """Return (cost, zones) of the cheapest weekly ticket for one week's trips.
+
+    day_costs memoizes the cost of a day by the trips the weekly set leaves
+    uncovered: a day lies in up to seven windows, and of the 63 sets most
+    leave the same trips out, so the 63-set day search runs a few times per
+    day instead of 63 * 7.
+    """
+    if day_costs is None:
+        day_costs = {}
+    sum_prices: dict[frozenset, int] = {}
+    for combination, price in all_combinations.items():
+        sum_prices[combination] = price
+        day_tickets_price = 0
+        for day, trips_on_day in trips.items():
+            uncovered = tuple(
+                index
+                for index, trip in enumerate(trips_on_day)
+                if not set(trip.path) <= combination
+            )
+            key = (day, uncovered)
+            if key not in day_costs:
+                day_costs[key] = get_best_combination_with_day_ticket_helper(
+                    trips=trips_on_day,
+                    covered=combination,
+                    all_combinations=day_all_combinations,
+                )[0]
+            day_tickets_price += day_costs[key]
+        sum_prices[combination] += day_tickets_price
+
+    min_key, min_value = min(sum_prices.items(), key=lambda item: item[1])
+    return (min_value, min_key)
 
 
 def generate_all_zone_combinations(type: TicketType) -> dict[frozenset, int]:
