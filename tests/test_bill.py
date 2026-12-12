@@ -2,10 +2,13 @@ from datetime import datetime, timezone
 
 from httpx import AsyncClient
 import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.v1.endpoints import bills as bills_endpoint
 from apps.core.tariffs import currency
 from apps.core.security import create_zone_token
+from apps.models.bill import BillModel
 from tests.conftest import MakeAuthClient
 
 
@@ -255,6 +258,35 @@ async def test_closed_bills_are_user_scoped_and_sorted_by_month(
     assert [(bill["year"], bill["month"]) for bill in response.json()] == [
         (2026, 10),
         (2026, 9),
+    ]
+
+
+async def test_bills_closed_before_tickets_had_zones_still_load(
+    auth_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    await ride(auth_client, "2026-10-13T08:00", "2026-10-13T08:30")
+    freeze_bill_time(monkeypatch, datetime(2026, 11, 1, 3, 0, tzinfo=timezone.utc))
+    assert (await close_bill(auth_client, 2026, 10)).status_code == 201
+    # what a bill closed before PR #21 looks like in the database
+    bill = (await db_session.scalars(select(BillModel))).one()
+    bill.tickets = [
+        {key: value for key, value in ticket.items() if key != "zones"}
+        for ticket in bill.tickets
+    ]
+    await db_session.commit()
+
+    response = await auth_client.get("/bills")
+
+    assert response.status_code == 200
+    assert response.json()[0]["tickets"] == [
+        {
+            "type": "single_ticket",
+            "valid_from": "2026-10-13T08:00:00",
+            "price": 3,
+            "zones": None,
+        }
     ]
 
 
