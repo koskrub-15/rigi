@@ -237,6 +237,55 @@ def test_optimizer_buys_day_ticket_inside_weekly_window():
     assert total_price(tickets) == min_cost(trips) == 37
 
 
+def a_every_day_of_october() -> list[TripResponse]:
+    return [trip(day, hour) for day in range(1, 32) for hour in (8, 17)]
+
+
+def test_optimizer_buys_monthly_when_it_is_cheaper():
+    """Two A trips every day: 4 weeklies + 3 days of singles = 118 > monthly 80."""
+    trips = a_every_day_of_october()
+
+    tickets = optimizer(trips)
+
+    assert [(t.type, t.price, t.zones, t.valid_from) for t in tickets] == [
+        (TicketType.MONTHLY_TICKET, 80, ["A"], datetime(2026, 10, 1))
+    ]
+    assert min_cost(trips) == 80
+
+
+def test_optimizer_buys_single_outside_monthly_zones():
+    trips = a_every_day_of_october() + [ef_trip(15, 12)]
+
+    tickets = optimizer(trips)
+
+    assert [(t.type, t.price, t.zones) for t in tickets] == [
+        (TicketType.MONTHLY_TICKET, 80, ["A"]),
+        (TicketType.SINGLE_TICKET, 6, ["E", "F"]),
+    ]
+    assert total_price(tickets) == min_cost(trips) == 86
+
+
+def test_monthly_starts_on_the_first_even_without_trips_that_day():
+    trips = [trip(day, hour) for day in range(10, 32) for hour in (8, 17)]
+
+    tickets = optimizer(trips)
+
+    assert tickets[0].type == TicketType.MONTHLY_TICKET
+    assert tickets[0].valid_from == datetime(2026, 10, 1)
+
+
+def test_monthly_is_not_bought_on_equal_cost(monkeypatch):
+    monkeypatch.setitem(
+        zone_tariffs, TicketType.MONTHLY_TICKET, TicketPricesType(118, 0, 118)
+    )
+    trips = a_every_day_of_october()
+
+    tickets = optimizer(trips)
+
+    assert TicketType.MONTHLY_TICKET not in {t.type for t in tickets}
+    assert total_price(tickets) == min_cost(trips) == 118
+
+
 def test_no_trips_no_tickets():
     assert optimizer([]) == []
 
@@ -503,6 +552,25 @@ def reference_optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
 
 
 def brute_force_cost(trips: list[TripResponse]) -> int:
+    """Reference: no monthly ticket, or a monthly on any of the 63 zone sets
+    (not only the zones in the trips) plus the search below for the trips
+    outside it."""
+    prices = zone_tariffs[TicketType.MONTHLY_TICKET]
+    options = [brute_force_cost_without_monthly(trips)]
+    for size in range(1, len(ZONES_GRAPH) + 1):
+        for combination in combinations(ZONES_GRAPH, size):
+            outside = [t for t in trips if not set(t.path) <= set(combination)]
+            options.append(
+                min(
+                    prices.one_zone + prices.extra_zone_fee * (size - 1),
+                    prices.all_zones,
+                )
+                + brute_force_cost_without_monthly(outside)
+            )
+    return min(options)
+
+
+def brute_force_cost_without_monthly(trips: list[TripResponse]) -> int:
     """Reference: exhaustive search.
 
     The earliest unpaid day is paid on its own (singles or a day ticket on any
@@ -590,26 +658,34 @@ def is_covered(one_trip: TripResponse, tickets: list[TicketResponse]) -> bool:
             days=6
         ):
             return True
+        if t.type == TicketType.MONTHLY_TICKET and (start.year, start.month) == (
+            day.year,
+            day.month,
+        ):
+            return True
     return False
 
 
 def test_min_cost_matches_brute_force():
     rng = random.Random(0)
-    for _ in range(2000):
+    # every case runs the DP once per monthly zone set: up to 64 times
+    for _ in range(300):
         trips = random_trips(rng)
         assert min_cost(trips) == brute_force_cost(trips)
 
 
 def test_tickets_cost_exactly_min_cost():
     rng = random.Random(1)
-    for _ in range(2000):
+    # every case runs the DP once per monthly zone set: up to 64 times
+    for _ in range(300):
         trips = random_trips(rng)
         assert sum(t.price for t in optimizer(trips)) == min_cost(trips)
 
 
 def test_every_trip_is_covered():
     rng = random.Random(2)
-    for _ in range(2000):
+    # every case runs the DP once per monthly zone set: up to 64 times
+    for _ in range(300):
         trips = random_trips(rng)
         tickets = optimizer(trips)
         assert all(is_covered(t, tickets) for t in trips)
@@ -678,6 +754,11 @@ def test_optimizer_matches_reference_for_thousands_of_random_months(monkeypatch)
             TicketType.WEEKLY_TICKET,
             TicketPricesType(weekly_price, 0, weekly_price),
         )
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.MONTHLY_TICKET,
+            TicketPricesType(10**9, 0, 10**9),
+        )
         trips = random_month_trips(rng)
 
         actual = optimizer(trips)
@@ -691,7 +772,7 @@ def test_optimizer_matches_reference_for_thousands_of_random_months(monkeypatch)
 
 def test_optimizer_matches_brute_force_with_random_tariffs(monkeypatch):
     rng = random.Random(42)
-    for _ in range(5000):
+    for _ in range(500):
         monkeypatch.setitem(tariffs, TicketType.SINGLE_TICKET, rng.randint(1, 10))
         monkeypatch.setitem(
             zone_tariffs,
@@ -705,6 +786,13 @@ def test_optimizer_matches_brute_force_with_random_tariffs(monkeypatch):
             TicketType.WEEKLY_TICKET,
             TicketPricesType(
                 rng.randint(1, 60), rng.randint(0, 20), rng.randint(1, 120)
+            ),
+        )
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.MONTHLY_TICKET,
+            TicketPricesType(
+                rng.randint(1, 120), rng.randint(0, 40), rng.randint(1, 240)
             ),
         )
         trips = random_trips(rng)

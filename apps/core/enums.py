@@ -10,3 +10,4 @@ class TicketType(str, Enum):
     SINGLE_TICKET = "single_ticket"
     DAY_TICKET = "day_ticket"
     WEEKLY_TICKET = "weekly_ticket"
+    MONTHLY_TICKET = "monthly_ticket"

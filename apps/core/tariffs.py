@@ -17,6 +17,7 @@ tariffs: dict[TicketType, int] = {
 zone_tariffs: dict[TicketType, TicketPricesType] = {
     TicketType.DAY_TICKET: TicketPricesType(8, 4, 20),
     TicketType.WEEKLY_TICKET: TicketPricesType(25, 12, 60),
+    TicketType.MONTHLY_TICKET: TicketPricesType(80, 40, 200),
 }
 
 

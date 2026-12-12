@@ -18,25 +18,42 @@ def optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
     days[i - 1] whose path leaves the ticket's zones gets a single, priced by
     its zones. A "single" choice carries no zones, so all its trips get one.
 
+    A monthly ticket, if one pays off, is chosen first by
+    get_best_combination_with_monthly_ticket; the table walked is then the one
+    for the trips outside its zones, and the monthly starts on the 1st.
+
     O(n log n) in trips: grouping trips by day is linear, the final sort is not.
     """
     list_of_tickets = []
-    table = fill_table(trips=trips)
+
+    _, monthly_zones, outside_trips, table = get_best_combination_with_monthly_ticket(
+        trips=trips
+    )
     i = len(table[0])
 
     trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
+    outside_zones: set[str] = set()
 
-    used_zones: set[str] = set()
-
-    for trip in trips:
+    for trip in outside_trips:
         trips_by_day[trip.start.date()].append(trip)
-        used_zones.update(trip.path)
+        outside_zones.update(trip.path)
 
     # the same zone sets fill_table saw for these trips, so ties resolve the same
     day_all_combinations = generate_all_zone_combinations(
-        TicketType.DAY_TICKET, zones=used_zones
+        TicketType.DAY_TICKET, zones=outside_zones
     )
 
+    if monthly_zones:
+        list_of_tickets.append(
+            TicketResponse(
+                type=TicketType.MONTHLY_TICKET,
+                valid_from=datetime.combine(trips[0].start.date(), time.min).replace(
+                    day=1
+                ),
+                price=get_ticket_price(TicketType.MONTHLY_TICKET, len(monthly_zones)),
+                zones=sorted(monthly_zones),
+            )
+        )
     while i > 0:
         type, where_to_past, combination = table[2][i]
         if type in (TicketType.DAY_TICKET, TicketType.WEEKLY_TICKET):
@@ -96,8 +113,50 @@ def optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
 
 
 def min_cost(trips: list[TripResponse]) -> int:
-    table = fill_table(trips=trips)
-    return table[1][len(table[0])]
+    return get_best_combination_with_monthly_ticket(trips=trips)[0]
+
+
+Table = tuple[list[date], dict[int, int], dict[int, tuple[TicketType, int, frozenset]]]
+
+
+def get_best_combination_with_monthly_ticket(
+    trips: list[TripResponse],
+) -> tuple[int, frozenset, list[TripResponse], Table]:
+    """Return (cost, zones, outside trips, table) of the cheapest month.
+
+    A monthly ticket on zones M covers every trip whose path lies inside M for
+    the whole month, so the rest is the ordinary problem on the trips left:
+    cost = price(M) + best of fill_table(outside trips). zones is empty when no
+    monthly ticket is bought; that option comes first, so on equal cost the
+    month goes without one. Trips are those of one calendar month.
+
+    Runs fill_table once per non-empty set of the zones in the trips, plus once
+    without a monthly ticket: 2^k runs for k zones.
+    """
+    zones: set[str] = set()
+    for trip in trips:
+        zones.update(trip.path)
+
+    without_monthly = fill_table(trips=trips)
+    candidates: list[tuple[int, frozenset, list[TripResponse], Table]] = [
+        (
+            without_monthly[1][len(without_monthly[0])],
+            frozenset(),
+            trips,
+            without_monthly,
+        )
+    ]
+    for combination, price in generate_all_zone_combinations(
+        TicketType.MONTHLY_TICKET, zones=zones
+    ).items():
+        # a list, not filter(): fill_table walks the trips more than once
+        outside_trips = [trip for trip in trips if not set(trip.path) <= combination]
+        table = fill_table(trips=outside_trips)
+        candidates.append(
+            (table[1][len(table[0])] + price, combination, outside_trips, table)
+        )
+
+    return min(candidates, key=lambda item: item[0])
 
 
 def fill_table(
@@ -163,6 +222,7 @@ def fill_table(
     weekly_all_combinations = generate_all_zone_combinations(
         TicketType.WEEKLY_TICKET, zones=all_used_zones
     )
+
     for i in range(1, len(days) + 1):
         buffer[singles_prices[days[i - 1]] + best[i - 1]] = (
             TicketType.SINGLE_TICKET,
