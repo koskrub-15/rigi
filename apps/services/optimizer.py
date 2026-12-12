@@ -1,6 +1,5 @@
 from apps.core.tariffs import get_ticket_price, tariffs
 from apps.core.enums import TicketType
-from apps.core.zones import ZONES_GRAPH
 from apps.schemas.ticket import TicketResponse
 from apps.schemas.trip import TripResponse
 from datetime import date, datetime, time, timedelta
@@ -27,10 +26,16 @@ def optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
 
     trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
 
+    used_zones: set[str] = set()
+
     for trip in trips:
         trips_by_day[trip.start.date()].append(trip)
+        used_zones.update(trip.path)
 
-    day_all_combinations = generate_all_zone_combinations(TicketType.DAY_TICKET)
+    # the same zone sets fill_table saw for these trips, so ties resolve the same
+    day_all_combinations = generate_all_zone_combinations(
+        TicketType.DAY_TICKET, zones=used_zones
+    )
 
     while i > 0:
         type, where_to_past, combination = table[2][i]
@@ -110,7 +115,8 @@ def fill_table(
                  for a day or weekly ticket.
 
     A day ticket's cost includes the singles for trips its zones miss, so on
-    a day it is the cheapest of 63 non-empty zone sets. A weekly's cost adds,
+    a day it is the cheapest of the non-empty sets of the zones
+    in the trips (63 at most). A weekly's cost adds,
     for every day it pays for, the singles or day ticket the trips outside its
     zones need.
 
@@ -137,18 +143,26 @@ def fill_table(
     days = list(dict.fromkeys(dates_of_trips))
 
     singles_prices: defaultdict[date, int] = defaultdict(int)
-    day_all_combinations = generate_all_zone_combinations(TicketType.DAY_TICKET)
-    weekly_all_combinations = generate_all_zone_combinations(TicketType.WEEKLY_TICKET)
     day_costs: dict[tuple[date, tuple[int, ...]], int] = {}
 
     trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
+
+    all_used_zones: set[str] = set()
 
     for trip in trips:
         day = trip.start.date()
         singles_prices[day] += get_price_of_single_ticket(trip=trip)
         trips_by_day[day].append(trip)
+        all_used_zones.update(trip.path)
 
     j = 0
+
+    day_all_combinations = generate_all_zone_combinations(
+        TicketType.DAY_TICKET, zones=all_used_zones
+    )
+    weekly_all_combinations = generate_all_zone_combinations(
+        TicketType.WEEKLY_TICKET, zones=all_used_zones
+    )
     for i in range(1, len(days) + 1):
         buffer[singles_prices[days[i - 1]] + best[i - 1]] = (
             TicketType.SINGLE_TICKET,
@@ -270,11 +284,17 @@ def get_best_combination_with_weekly_ticket(
     return (min_value, min_key)
 
 
-def generate_all_zone_combinations(type: TicketType) -> dict[frozenset, int]:
-    """Map every non-empty set of zones to its price for the selected ticket type."""
+def generate_all_zone_combinations(
+    type: TicketType, zones: set[str]
+) -> dict[frozenset, int]:
+    """Map every non-empty set of the given zones to its price for the ticket type.
+
+    Zones are sorted first: a set of strings iterates in a different order on
+    every run, and on equal price min() keeps the first set it meets.
+    """
     all_tickets: dict[frozenset, int] = {}
-    for r in range(1, len(ZONES_GRAPH) + 1):
-        for subset in combinations(ZONES_GRAPH, r):
+    for r in range(1, len(zones) + 1):
+        for subset in combinations(sorted(zones), r):
             all_tickets[frozenset(subset)] = get_ticket_price(type, len(subset))
     return all_tickets
 

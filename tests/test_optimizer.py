@@ -97,7 +97,9 @@ def test_day_ticket_keeps_single_for_uncovered_trip():
 
 def test_day_ticket_helper_returns_zero_when_no_trips_remain():
     assert get_best_combination_with_day_ticket_helper(
-        [], frozenset(), generate_all_zone_combinations(TicketType.DAY_TICKET)
+        [],
+        frozenset(),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
     ) == (0, None)
 
 
@@ -105,7 +107,7 @@ def test_day_ticket_helper_returns_zero_when_weekly_zones_cover_the_day():
     assert get_best_combination_with_day_ticket_helper(
         [trip(13, 8)],
         frozenset({"A"}),
-        generate_all_zone_combinations(TicketType.DAY_TICKET),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
     ) == (0, None)
 
 
@@ -113,7 +115,7 @@ def test_day_ticket_helper_uses_singles_when_they_are_cheaper():
     assert get_best_combination_with_day_ticket_helper(
         [trip(13, 8), trip(13, 12)],
         frozenset({"B"}),
-        generate_all_zone_combinations(TicketType.DAY_TICKET),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
     ) == (6, None)
 
 
@@ -130,7 +132,7 @@ def test_day_ticket_helper_uses_singles_for_uncovered_ef_trip():
     assert get_best_combination_with_day_ticket_helper(
         [ef_trip],
         frozenset({"A"}),
-        generate_all_zone_combinations(TicketType.DAY_TICKET),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
     ) == (6, None)
 
 
@@ -138,7 +140,7 @@ def test_day_ticket_helper_combines_trips_on_the_same_day():
     price, day_zones = get_best_combination_with_day_ticket_helper(
         [trip(13, 8), trip(13, 12), trip(13, 18)],
         frozenset(),
-        generate_all_zone_combinations(TicketType.DAY_TICKET),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
     )
 
     assert price == 8
@@ -147,8 +149,12 @@ def test_day_ticket_helper_combines_trips_on_the_same_day():
 
 def test_weekly_ticket_helper_prices_zone_sets_for_briefing_example():
     trips_by_day = weekly_example_trips()
-    weekly_prices = generate_all_zone_combinations(TicketType.WEEKLY_TICKET)
-    day_prices = generate_all_zone_combinations(TicketType.DAY_TICKET)
+    weekly_prices = generate_all_zone_combinations(
+        TicketType.WEEKLY_TICKET, zones=set(ZONES_GRAPH)
+    )
+    day_prices = generate_all_zone_combinations(
+        TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)
+    )
     candidates = {
         frozenset({"A"}): 31,
         frozenset({"A", "E", "F"}): 49,
@@ -176,8 +182,12 @@ def test_weekly_ticket_helper_prices_zone_sets_for_briefing_example():
 def test_weekly_ticket_uses_day_prices_for_trips_outside_weekly_zones():
     weekly_zones = frozenset({"B"})
     trips_by_day = {date(2026, 10, 13): [trip(13, 8), trip(13, 12), trip(13, 18)]}
-    weekly_prices = generate_all_zone_combinations(TicketType.WEEKLY_TICKET)
-    day_prices = generate_all_zone_combinations(TicketType.DAY_TICKET)
+    weekly_prices = generate_all_zone_combinations(
+        TicketType.WEEKLY_TICKET, zones=set(ZONES_GRAPH)
+    )
+    day_prices = generate_all_zone_combinations(
+        TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)
+    )
 
     price, selected_zones = get_best_combination_with_weekly_ticket(
         trips=trips_by_day,
