@@ -70,6 +70,19 @@ async def test_three_trips_cost_nine(auth_client: AsyncClient):
     assert all(t["type"] == "single_ticket" for t in bill["tickets"])
 
 
+async def test_preview_optimizes_each_month_on_its_own(auth_client: AsyncClient):
+    """Oct 28 - Nov 3, two A trips a day: one weekly (25) would span two months.
+    Per month it is singles: 4 days * 6 in October, 3 days * 6 in November."""
+    for day in ["10-28", "10-29", "10-30", "10-31", "11-01", "11-02", "11-03"]:
+        for hour in ("08", "17"):
+            await ride(auth_client, f"2026-{day}T{hour}:00", f"2026-{day}T{hour}:30")
+
+    bill = await get_bill(auth_client, "2026-10-01T00:00", "2026-12-01T00:00")
+
+    assert bill["total"] == 24 + 18
+    assert all(t["type"] == "single_ticket" for t in bill["tickets"])
+
+
 async def test_trips_outside_period_are_not_billed(auth_client: AsyncClient):
     await ride(auth_client, "2026-09-20T08:00", "2026-09-20T08:30")
     await ride(auth_client, "2026-10-14T08:00", "2026-10-14T08:30")

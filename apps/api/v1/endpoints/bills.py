@@ -12,7 +12,8 @@ from fastapi import APIRouter, Depends, status, Path, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from apps.api.deps import get_current_user
 from apps.models.user import User
-from apps.services.month import month_bounds_utc
+from apps.services.month import month_bounds_utc, split_by_months
+from apps.core.datetimes import to_naive_utc
 from apps.services.payments import create_payment_url
 import stripe
 
@@ -27,7 +28,8 @@ async def create_bill(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> BillResponse:
-    """Create a month bill"""
+    """Preview the bill for a period: every calendar month is optimized on its
+    own, as it will be when closed, so no ticket spans two months."""
     trips = await get_trips(
         user_id=current_user.id,
         date_from=date_from,
@@ -35,7 +37,12 @@ async def create_bill(
         now=datetime.now(timezone.utc),
         db=db,
     )
-    tickets = optimizer(trips=trips)
+    tickets = []
+    for start, end in split_by_months(date_from, date_to):
+        start, end = to_naive_utc(start), to_naive_utc(end)
+        tickets.extend(
+            optimizer(trips=[trip for trip in trips if start <= trip.start < end])
+        )
     return BillResponse(tickets=tickets, total=total_price(tickets), currency=currency)
 
 
