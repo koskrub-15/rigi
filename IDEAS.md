@@ -26,3 +26,8 @@
   screen), so full tracking needs a native app. A middle step: record the location at
   the moment of a scan and check it against the zone, which also closes the
   "photo of a stop's QR" hole.
+- Closed bills could expand to show their tickets: a click on a month in
+  `ClosedBills.tsx` opens the list the optimizer bought (type, start, zones, price), the
+  same way `BillView.tsx` shows the current month. `GET /bills` already returns the
+  tickets, so it is front-end only. Bills closed before tickets had zones come back
+  with `zones: null`: show "unknown", not an empty list.

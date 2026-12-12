@@ -1,15 +1,24 @@
 import calendar
 import random
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta
+from functools import cache
 from itertools import combinations
 
 from apps.core.enums import TicketType
-from apps.core.tariffs import DayTicketPrices, tariffs, zone_tariffs
+from apps.core.tariffs import TicketPricesType, tariffs, zone_tariffs
 from apps.core.zones import ZONES_GRAPH
 from apps.schemas.ticket import TicketResponse
 from apps.schemas.trip import TripResponse
-from apps.services.optimizer import fill_table, min_cost, optimizer, total_price
+from apps.services.optimizer import (
+    fill_table,
+    generate_all_zone_combinations,
+    get_best_combination_with_day_ticket_helper,
+    get_best_combination_with_weekly_ticket,
+    min_cost,
+    optimizer,
+    total_price,
+)
 from apps.services.trips import bfs_zones
 
 
@@ -24,6 +33,24 @@ def trip(day: int, hh: int, zones: int = 1) -> TripResponse:
         zones=zones,
         path=path,
     )
+
+
+def weekly_example_trips() -> dict[date, list[TripResponse]]:
+    trips = [trip(day, hour) for day in range(1, 6) for hour in (8, 12)]
+    trips.append(
+        TripResponse(
+            start=datetime(2026, 10, 6, 8),
+            end=datetime(2026, 10, 6, 8, 30),
+            from_zone="E",
+            to_zone="F",
+            zones=2,
+            path=["E", "F"],
+        )
+    )
+    trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
+    for one_trip in trips:
+        trips_by_day[one_trip.start.date()].append(one_trip)
+    return dict(trips_by_day)
 
 
 def test_one_single_ticket_per_trip():
@@ -66,6 +93,197 @@ def test_day_ticket_keeps_single_for_uncovered_trip():
         (TicketType.DAY_TICKET, 8, ["A"]),
         (TicketType.SINGLE_TICKET, 6, ["E", "F"]),
     ]
+
+
+def test_day_ticket_helper_returns_zero_when_no_trips_remain():
+    assert get_best_combination_with_day_ticket_helper(
+        [],
+        frozenset(),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
+    ) == (0, None)
+
+
+def test_day_ticket_helper_returns_zero_when_weekly_zones_cover_the_day():
+    assert get_best_combination_with_day_ticket_helper(
+        [trip(13, 8)],
+        frozenset({"A"}),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
+    ) == (0, None)
+
+
+def test_day_ticket_helper_uses_singles_when_they_are_cheaper():
+    assert get_best_combination_with_day_ticket_helper(
+        [trip(13, 8), trip(13, 12)],
+        frozenset({"B"}),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
+    ) == (6, None)
+
+
+def test_day_ticket_helper_uses_singles_for_uncovered_ef_trip():
+    ef_trip = TripResponse(
+        start=datetime(2026, 10, 13, 8),
+        end=datetime(2026, 10, 13, 8, 30),
+        from_zone="E",
+        to_zone="F",
+        zones=2,
+        path=["E", "F"],
+    )
+
+    assert get_best_combination_with_day_ticket_helper(
+        [ef_trip],
+        frozenset({"A"}),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
+    ) == (6, None)
+
+
+def test_day_ticket_helper_combines_trips_on_the_same_day():
+    price, day_zones = get_best_combination_with_day_ticket_helper(
+        [trip(13, 8), trip(13, 12), trip(13, 18)],
+        frozenset(),
+        generate_all_zone_combinations(TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)),
+    )
+
+    assert price == 8
+    assert day_zones == frozenset({"A"})
+
+
+def test_weekly_ticket_helper_prices_zone_sets_for_briefing_example():
+    trips_by_day = weekly_example_trips()
+    weekly_prices = generate_all_zone_combinations(
+        TicketType.WEEKLY_TICKET, zones=set(ZONES_GRAPH)
+    )
+    day_prices = generate_all_zone_combinations(
+        TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)
+    )
+    candidates = {
+        frozenset({"A"}): 31,
+        frozenset({"A", "E", "F"}): 49,
+        frozenset({"B"}): 61,
+    }
+
+    for zones, expected_price in candidates.items():
+        price, selected_zones = get_best_combination_with_weekly_ticket(
+            trips=trips_by_day,
+            all_combinations={zones: weekly_prices[zones]},
+            day_all_combinations=day_prices,
+        )
+
+        assert (price, selected_zones) == (expected_price, zones)
+
+    price, selected_zones = get_best_combination_with_weekly_ticket(
+        trips=trips_by_day,
+        all_combinations=weekly_prices,
+        day_all_combinations=day_prices,
+    )
+
+    assert (price, selected_zones) == (31, frozenset({"A"}))
+
+
+def test_weekly_ticket_uses_day_prices_for_trips_outside_weekly_zones():
+    weekly_zones = frozenset({"B"})
+    trips_by_day = {date(2026, 10, 13): [trip(13, 8), trip(13, 12), trip(13, 18)]}
+    weekly_prices = generate_all_zone_combinations(
+        TicketType.WEEKLY_TICKET, zones=set(ZONES_GRAPH)
+    )
+    day_prices = generate_all_zone_combinations(
+        TicketType.DAY_TICKET, zones=set(ZONES_GRAPH)
+    )
+
+    price, selected_zones = get_best_combination_with_weekly_ticket(
+        trips=trips_by_day,
+        all_combinations={weekly_zones: weekly_prices[weekly_zones]},
+        day_all_combinations=day_prices,
+    )
+
+    assert (price, selected_zones) == (25 + 8, weekly_zones)
+
+
+def ef_trip(day: int, hh: int) -> TripResponse:
+    return TripResponse(
+        start=datetime(2026, 10, day, hh),
+        end=datetime(2026, 10, day, hh, 30),
+        from_zone="E",
+        to_zone="F",
+        zones=2,
+        path=["E", "F"],
+    )
+
+
+def test_optimizer_buys_weekly_on_one_zone_and_single_outside_it():
+    """Briefing example: 31 = weekly {A} 25 + single E -> F 6, not 49, not 36."""
+    trips = [one for day_trips in weekly_example_trips().values() for one in day_trips]
+
+    tickets = optimizer(trips)
+
+    assert [(t.type, t.price, t.zones) for t in tickets] == [
+        (TicketType.WEEKLY_TICKET, 25, ["A"]),
+        (TicketType.SINGLE_TICKET, 6, ["E", "F"]),
+    ]
+    assert total_price(tickets) == min_cost(trips) == 31
+
+
+def test_optimizer_buys_day_ticket_inside_weekly_window():
+    """Day 6 has A and three E -> F: weekly {A} covers A, a day {E, F} (12)
+    beats three singles (18), and the A trip gets no single."""
+    trips = [trip(day, hour) for day in range(1, 7) for hour in (8, 12)]
+    trips += [ef_trip(6, 14), ef_trip(6, 16), ef_trip(6, 18)]
+
+    tickets = optimizer(trips)
+
+    assert [(t.type, t.price, t.zones) for t in tickets] == [
+        (TicketType.WEEKLY_TICKET, 25, ["A"]),
+        (TicketType.DAY_TICKET, 12, ["E", "F"]),
+    ]
+    assert total_price(tickets) == min_cost(trips) == 37
+
+
+def a_every_day_of_october() -> list[TripResponse]:
+    return [trip(day, hour) for day in range(1, 32) for hour in (8, 17)]
+
+
+def test_optimizer_buys_monthly_when_it_is_cheaper():
+    """Two A trips every day: 4 weeklies + 3 days of singles = 118 > monthly 80."""
+    trips = a_every_day_of_october()
+
+    tickets = optimizer(trips)
+
+    assert [(t.type, t.price, t.zones, t.valid_from) for t in tickets] == [
+        (TicketType.MONTHLY_TICKET, 80, ["A"], datetime(2026, 10, 1))
+    ]
+    assert min_cost(trips) == 80
+
+
+def test_optimizer_buys_single_outside_monthly_zones():
+    trips = a_every_day_of_october() + [ef_trip(15, 12)]
+
+    tickets = optimizer(trips)
+
+    assert [(t.type, t.price, t.zones) for t in tickets] == [
+        (TicketType.MONTHLY_TICKET, 80, ["A"]),
+        (TicketType.SINGLE_TICKET, 6, ["E", "F"]),
+    ]
+    assert total_price(tickets) == min_cost(trips) == 86
+
+
+def test_monthly_starts_on_the_first_even_without_trips_that_day():
+    trips = [trip(day, hour) for day in range(10, 32) for hour in (8, 17)]
+
+    tickets = optimizer(trips)
+
+    assert tickets[0].type == TicketType.MONTHLY_TICKET
+    assert tickets[0].valid_from == datetime(2026, 10, 1)
+
+
+def test_monthly_is_not_bought_on_equal_cost(monkeypatch):
+    monkeypatch.setitem(
+        zone_tariffs, TicketType.MONTHLY_TICKET, TicketPricesType(118, 0, 118)
+    )
+    trips = a_every_day_of_october()
+
+    tickets = optimizer(trips)
+
+    assert TicketType.MONTHLY_TICKET not in {t.type for t in tickets}
+    assert total_price(tickets) == min_cost(trips) == 118
 
 
 def test_no_trips_no_tickets():
@@ -280,7 +498,7 @@ def reference_fill_table(
         for day in days:
             if days[i - 1] - timedelta(days=6) > day:
                 j += 1
-        buffer[tariffs[TicketType.WEEKLY_TICKET] + best[j]] = (
+        buffer[zone_tariffs[TicketType.WEEKLY_TICKET].all_zones + best[j]] = (
             TicketType.WEEKLY_TICKET,
             j,
         )
@@ -305,7 +523,7 @@ def reference_optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
             price = (
                 zone_tariffs[TicketType.DAY_TICKET].all_zones
                 if ticket_type == TicketType.DAY_TICKET
-                else tariffs[ticket_type]
+                else zone_tariffs[ticket_type].all_zones
             )
             list_of_tickets.append(
                 TicketResponse(
@@ -334,51 +552,94 @@ def reference_optimizer(trips: list[TripResponse]) -> list[TicketResponse]:
 
 
 def brute_force_cost(trips: list[TripResponse]) -> int:
-    """Reference: exhaustive search.
-
-    The earliest uncovered day is covered by singles, a day ticket, or a weekly
-    ticket that STARTS on that day.
-    """
-    per_day: Counter[date] = Counter()
-    trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
-    for t in trips:
-        per_day[t.start.date()] += tariffs[TicketType.SINGLE_TICKET] * t.zones
-        trips_by_day[t.start.date()].append(t)
-    days = sorted(per_day)
-
-    def day_ticket_cost(day_trips: list[TripResponse]) -> int:
-        prices = zone_tariffs[TicketType.DAY_TICKET]
-        costs = []
-        for size in range(1, len(ZONES_GRAPH) + 1):
-            for combination in combinations(ZONES_GRAPH, size):
-                zones = set(combination)
-                ticket_price = min(
+    """Reference: no monthly ticket, or a monthly on any of the 63 zone sets
+    (not only the zones in the trips) plus the search below for the trips
+    outside it."""
+    prices = zone_tariffs[TicketType.MONTHLY_TICKET]
+    options = [brute_force_cost_without_monthly(trips)]
+    for size in range(1, len(ZONES_GRAPH) + 1):
+        for combination in combinations(ZONES_GRAPH, size):
+            outside = [t for t in trips if not set(t.path) <= set(combination)]
+            options.append(
+                min(
                     prices.one_zone + prices.extra_zone_fee * (size - 1),
                     prices.all_zones,
                 )
-                uncovered_trips_price = sum(
-                    tariffs[TicketType.SINGLE_TICKET] * t.zones
-                    for t in day_trips
-                    if not set(t.path) <= zones
-                )
-                costs.append(ticket_price + uncovered_trips_price)
-        return min(costs)
+                + brute_force_cost_without_monthly(outside)
+            )
+    return min(options)
 
-    # computed once per day: the recursion below visits a day many times
-    best_day_cost = {day: day_ticket_cost(trips_by_day[day]) for day in days}
 
+def brute_force_cost_without_monthly(trips: list[TripResponse]) -> int:
+    """Reference: exhaustive search.
+
+    The earliest unpaid day is paid on its own (singles or a day ticket on any
+    zone set) or by a weekly ticket on any zone set that STARTS on that day and
+    pays for any run of the following days within its 7 days: the rest may go
+    to a later weekly that overlaps it in time. Every day a weekly pays for
+    covers the trips the weekly misses, again by singles or a day ticket.
+    """
+    single = tariffs[TicketType.SINGLE_TICKET]
+    trips_by_day: defaultdict[date, list[TripResponse]] = defaultdict(list)
+    for t in trips:
+        trips_by_day[t.start.date()].append(t)
+    days = sorted(trips_by_day)
+
+    zone_sets = [
+        frozenset(combination)
+        for size in range(1, len(ZONES_GRAPH) + 1)
+        for combination in combinations(ZONES_GRAPH, size)
+    ]
+
+    def price(ticket_type: TicketType, zones: frozenset) -> int:
+        prices = zone_tariffs[ticket_type]
+        return min(
+            prices.one_zone + prices.extra_zone_fee * (len(zones) - 1),
+            prices.all_zones,
+        )
+
+    def singles(day_trips: list[TripResponse]) -> int:
+        return sum(single * t.zones for t in day_trips)
+
+    # memo by the trips left over, only to keep the search fast
+    leftover_cost: dict[tuple[date, tuple[int, ...]], int] = {}
+
+    def day_cost(day: date, weekly_zones: frozenset) -> int:
+        day_trips = trips_by_day[day]
+        left = tuple(
+            index
+            for index, t in enumerate(day_trips)
+            if not set(t.path) <= weekly_zones
+        )
+        if (day, left) not in leftover_cost:
+            rest = [day_trips[index] for index in left]
+            leftover_cost[(day, left)] = min(
+                [singles(rest)]
+                + [
+                    price(TicketType.DAY_TICKET, zones)
+                    + singles([t for t in rest if not set(t.path) <= zones])
+                    for zones in zone_sets
+                ]
+            )
+        return leftover_cost[(day, left)]
+
+    @cache
     def cost_from(k: int) -> int:
         if k == len(days):
             return 0
         day = days[k]
-        after_week = k
-        while after_week < len(days) and days[after_week] <= day + timedelta(days=6):
-            after_week += 1
-        return min(
-            per_day[day] + cost_from(k + 1),
-            best_day_cost[day] + cost_from(k + 1),
-            tariffs[TicketType.WEEKLY_TICKET] + cost_from(after_week),
-        )
+        options = [day_cost(day, frozenset()) + cost_from(k + 1)]
+        after = k
+        while after < len(days) and days[after] <= day + timedelta(days=6):
+            after += 1
+            paid = days[k:after]
+            options += [
+                price(TicketType.WEEKLY_TICKET, zones)
+                + sum(day_cost(d, zones) for d in paid)
+                + cost_from(after)
+                for zones in zone_sets
+            ]
+        return min(options)
 
     return cost_from(0)
 
@@ -397,26 +658,34 @@ def is_covered(one_trip: TripResponse, tickets: list[TicketResponse]) -> bool:
             days=6
         ):
             return True
+        if t.type == TicketType.MONTHLY_TICKET and (start.year, start.month) == (
+            day.year,
+            day.month,
+        ):
+            return True
     return False
 
 
 def test_min_cost_matches_brute_force():
     rng = random.Random(0)
-    for _ in range(2000):
+    # every case runs the DP once per monthly zone set: up to 64 times
+    for _ in range(300):
         trips = random_trips(rng)
         assert min_cost(trips) == brute_force_cost(trips)
 
 
 def test_tickets_cost_exactly_min_cost():
     rng = random.Random(1)
-    for _ in range(2000):
+    # every case runs the DP once per monthly zone set: up to 64 times
+    for _ in range(300):
         trips = random_trips(rng)
         assert sum(t.price for t in optimizer(trips)) == min_cost(trips)
 
 
 def test_every_trip_is_covered():
     rng = random.Random(2)
-    for _ in range(2000):
+    # every case runs the DP once per monthly zone set: up to 64 times
+    for _ in range(300):
         trips = random_trips(rng)
         tickets = optimizer(trips)
         assert all(is_covered(t, tickets) for t in trips)
@@ -425,7 +694,7 @@ def test_every_trip_is_covered():
 def test_fill_table_matches_reference_for_empty_and_single_day_inputs(monkeypatch):
     day_price = zone_tariffs[TicketType.DAY_TICKET].all_zones
     monkeypatch.setitem(
-        zone_tariffs, TicketType.DAY_TICKET, DayTicketPrices(day_price, 0, day_price)
+        zone_tariffs, TicketType.DAY_TICKET, TicketPricesType(day_price, 0, day_price)
     )
     trips_by_case = [
         [],
@@ -439,8 +708,10 @@ def test_fill_table_matches_reference_for_empty_and_single_day_inputs(monkeypatc
 
 def test_fill_table_matches_reference_at_six_day_weekly_boundary(monkeypatch):
     monkeypatch.setitem(tariffs, TicketType.SINGLE_TICKET, 3)
-    monkeypatch.setitem(zone_tariffs, TicketType.DAY_TICKET, DayTicketPrices(8, 0, 8))
-    monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, 4)
+    monkeypatch.setitem(zone_tariffs, TicketType.DAY_TICKET, TicketPricesType(8, 0, 8))
+    monkeypatch.setitem(
+        zone_tariffs, TicketType.WEEKLY_TICKET, TicketPricesType(4, 0, 4)
+    )
     trips = [trip(1, 8), trip(7, 8)]
 
     assert fill_table(trips)[:2] == reference_fill_table(trips)[:2], trips
@@ -454,9 +725,14 @@ def test_fill_table_matches_reference_for_thousands_of_random_months(monkeypatch
         monkeypatch.setitem(
             zone_tariffs,
             TicketType.DAY_TICKET,
-            DayTicketPrices(day_price, 0, day_price),
+            TicketPricesType(day_price, 0, day_price),
         )
-        monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
+        weekly_price = rng.randint(1, 120)
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.WEEKLY_TICKET,
+            TicketPricesType(weekly_price, 0, weekly_price),
+        )
         trips = random_month_trips(rng)
 
         assert fill_table(trips)[:2] == reference_fill_table(trips)[:2]
@@ -470,9 +746,19 @@ def test_optimizer_matches_reference_for_thousands_of_random_months(monkeypatch)
         monkeypatch.setitem(
             zone_tariffs,
             TicketType.DAY_TICKET,
-            DayTicketPrices(day_price, 0, day_price),
+            TicketPricesType(day_price, 0, day_price),
         )
-        monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
+        weekly_price = rng.randint(1, 120)
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.WEEKLY_TICKET,
+            TicketPricesType(weekly_price, 0, weekly_price),
+        )
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.MONTHLY_TICKET,
+            TicketPricesType(10**9, 0, 10**9),
+        )
         trips = random_month_trips(rng)
 
         actual = optimizer(trips)
@@ -486,14 +772,29 @@ def test_optimizer_matches_reference_for_thousands_of_random_months(monkeypatch)
 
 def test_optimizer_matches_brute_force_with_random_tariffs(monkeypatch):
     rng = random.Random(42)
-    for _ in range(5000):
+    for _ in range(500):
         monkeypatch.setitem(tariffs, TicketType.SINGLE_TICKET, rng.randint(1, 10))
         monkeypatch.setitem(
             zone_tariffs,
             TicketType.DAY_TICKET,
-            DayTicketPrices(rng.randint(1, 20), rng.randint(0, 10), rng.randint(1, 60)),
+            TicketPricesType(
+                rng.randint(1, 20), rng.randint(0, 10), rng.randint(1, 60)
+            ),
         )
-        monkeypatch.setitem(tariffs, TicketType.WEEKLY_TICKET, rng.randint(1, 120))
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.WEEKLY_TICKET,
+            TicketPricesType(
+                rng.randint(1, 60), rng.randint(0, 20), rng.randint(1, 120)
+            ),
+        )
+        monkeypatch.setitem(
+            zone_tariffs,
+            TicketType.MONTHLY_TICKET,
+            TicketPricesType(
+                rng.randint(1, 120), rng.randint(0, 40), rng.randint(1, 240)
+            ),
+        )
         trips = random_trips(rng)
 
         assert min_cost(trips) == brute_force_cost(trips)
